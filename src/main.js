@@ -268,9 +268,6 @@ function makeEarth(b) {
 uniform sampler2D dayMap; uniform sampler2D nightMap; uniform sampler2D specMap; uniform sampler2D normalMap;
 uniform sampler2D cloudMap; uniform float alphaChan; uniform float cloudFade; uniform float nightCloudFade; uniform vec3 sunDir; uniform vec3 pole;
 uniform bool mapMode;
-#ifdef EARTH_MAP_COVERAGE
-uniform float earthMapBlend;
-#endif
 varying vec2 vUv; varying vec3 vN; varying vec3 vW;
 ${ECLIPSE}
 ${earthTileShader}
@@ -279,22 +276,11 @@ void main() {
   vec3 day = texture2D(dayMap, vUv).rgb;
   #ifdef EARTH_NIGHT_TILES
   vec2 map = earthMapUv(vN);
-  vec3 detail = earthTileColor(day, map, false);
-  #ifdef EARTH_MAP_COVERAGE
-  day = mapMode ? mix(day, detail, earthMapBlend) : detail;
-  #else
-  day = detail;
-  #endif
+  day = earthTileColor(day, map, false);
   #else
   day = earthDayColor(day, vN);
   #endif
   if (mapMode) {
-    float offshore = texture2D(specMap, vUv, 3.5).r;
-    float water = texture2D(specMap, vUv, 0.8).r;
-    float deep = smoothstep(0.42, 0.98, offshore);
-    vec3 sea = mix(vec3(0.061, 0.118, 0.120), vec3(0.024, 0.048, 0.076), deep);
-    float mask = smoothstep(0.36, 0.96, water);
-    day = mix(day, sea, mask * mix(0.82, 1.0, deep));
     gl_FragColor = vec4(day, 1.0);
     #include <colorspace_fragment>
     return;

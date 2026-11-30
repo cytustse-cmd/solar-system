@@ -159,14 +159,12 @@ export function createEarthTiles(isTouch) {
     EARTH_TILE_SLOTS: limit, EARTH_ATLAS_COLS: COLUMNS.toFixed(1),
     EARTH_ATLAS_ROWS: rows.toFixed(1), EARTH_TILE_SIZE: SIZE.toFixed(1),
     EARTH_NIGHT_TILES: 1,
-    EARTH_MAP_COVERAGE: 1,
   };
   const uniforms = {
     earthAtlas: { value: null },
     earthTiles: { value: Array.from({ length: limit }, () => new THREE.Vector4()) },
     earthTileCount: { value: 0 },
     earthNightTileCount: { value: 0 },
-    earthMapBlend: { value: 0 },
     earthInverse: { value: new THREE.Matrix3() },
     earthEye: { value: new THREE.Vector3() },
     earthRayC: { value: 0 },
@@ -174,7 +172,7 @@ export function createEarthTiles(isTouch) {
   const resident = new Map(), pending = new Map(), retryAt = new Map();
   const frustum = new THREE.Frustum(), planeCamera = new THREE.Matrix4(), model = new THREE.Matrix4();
   const look = new THREE.Vector3(), localSun = new THREE.Vector3();
-  let wanted = new Map(), lastSelection = -Infinity, lastMapMode, nightSlots = 0, lastBlend = 0, ctx;
+  let wanted = new Map(), lastSelection = -Infinity, lastMapMode, nightSlots = 0, ctx;
 
   // Each 2×2 block can hold one 512 px night tile or four 256 px day tiles.
   function atlasSlot(slot) {
@@ -239,7 +237,6 @@ export function createEarthTiles(isTouch) {
       lastSelection = -Infinity;
       uniforms.earthTileCount.value = 0;
       uniforms.earthNightTileCount.value = 0;
-      uniforms.earthMapBlend.value = 0;
       return;
     }
     const eye = uniforms.earthEye.value;
@@ -285,10 +282,6 @@ export function createEarthTiles(isTouch) {
     }
     uniforms.earthTileCount.value = count;
     uniforms.earthNightTileCount.value = nightCount;
-    const complete = mapMode && count > 0 && count === wanted.size;
-    uniforms.earthMapBlend.value = complete
-      ? Math.min(1, uniforms.earthMapBlend.value + Math.min(40, now - lastBlend) / 220) : 0;
-    lastBlend = now;
   }
   return { defines, uniforms, update };
 }
