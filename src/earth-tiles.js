@@ -10,7 +10,7 @@ const DAY = {
 // GIBS starts at 288° per tile with padding on the eastern and southern edges.
 const NIGHT = {
   night: true, scale: 180 / 288, size: 2 * SIZE, min: 3, max: 7,
-  url: (id) => `https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/VIIRS_Black_Marble/default/2016-01-01/500m/${id}.png`,
+  url: (id) => `https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/VIIRS_CityLights_2012/default/500m/${id}.jpeg`,
 };
 
 export const earthTileShader = /* glsl */`
@@ -58,7 +58,7 @@ vec3 earthTileColor(vec3 base, vec2 map, bool night) {
       float width = night ? 2.0 : 1.0;
       vec2 atlasSize = vec2(EARTH_ATLAS_COLS, EARTH_ATLAS_ROWS);
       vec2 atlasUv = (origin + clamp(local * width, 0.5 / EARTH_TILE_SIZE, width - 0.5 / EARTH_TILE_SIZE)) / atlasSize;
-      return texture2D(earthAtlas, atlasUv).rgb * (night ? 0.75 : 1.0);
+      return texture2D(earthAtlas, atlasUv).rgb;
     }
   }
   return base;
@@ -93,7 +93,7 @@ function tileBounds({ z, x, y }, layer) {
 
 const id = (tile) => `${tile.z}/${tile.y}/${tile.x}`;
 
-function selectTiles(frustum, eye, look, focal, limit, layer, sun) {
+function selectTiles(frustum, eye, look, focal, limit, layer, sun, uniformLevel = false) {
   const distance = eye.length();
   const overhead = eye.clone().divideScalar(distance);
   const horizon = Math.acos(1 / distance);
@@ -124,13 +124,23 @@ function selectTiles(frustum, eye, look, focal, limit, layer, sun) {
     const pixels = focal * step / range;
     return { ...tile, pixels, priority: pixels * (0.25 + 0.75 * Math.max(0, alignment) ** 4) };
   }
-  const leaves = [{ z: 0, x: 0, y: 0 }, { z: 0, x: 1, y: 0 }].map(classify).filter(Boolean);
+  const refine = (tile) => tile.z < layer.max && (tile.z < layer.min || tile.pixels > layer.size * 1.25);
+  const childrenOf = (tile) => childTiles(tile).map(classify).filter(Boolean);
+  let leaves = [{ z: 0, x: 0, y: 0 }, { z: 0, x: 1, y: 0 }].map(classify).filter(Boolean);
+  if (uniformLevel) {
+    while (leaves.some(refine)) {
+      const children = leaves.flatMap(childrenOf);
+      if (!children.length || children.length > limit) break;
+      leaves = children;
+    }
+    return leaves.sort((a, b) => b.priority - a.priority);
+  }
   const settled = [];
   while (leaves.length) {
     leaves.sort((a, b) => b.priority - a.priority);
     const tile = leaves.shift();
-    if (tile.z < layer.max && (tile.z < layer.min || tile.pixels > layer.size * 1.25)) {
-      const children = childTiles(tile).map(classify).filter(Boolean);
+    if (refine(tile)) {
+      const children = childrenOf(tile);
       if (children.length + leaves.length + settled.length <= limit) {
         leaves.push(...children);
         continue;
@@ -149,12 +159,14 @@ export function createEarthTiles(isTouch) {
     EARTH_TILE_SLOTS: limit, EARTH_ATLAS_COLS: COLUMNS.toFixed(1),
     EARTH_ATLAS_ROWS: rows.toFixed(1), EARTH_TILE_SIZE: SIZE.toFixed(1),
     EARTH_NIGHT_TILES: 1,
+    EARTH_MAP_COVERAGE: 1,
   };
   const uniforms = {
     earthAtlas: { value: null },
     earthTiles: { value: Array.from({ length: limit }, () => new THREE.Vector4()) },
     earthTileCount: { value: 0 },
     earthNightTileCount: { value: 0 },
+    earthMapBlend: { value: 0 },
     earthInverse: { value: new THREE.Matrix3() },
     earthEye: { value: new THREE.Vector3() },
     earthRayC: { value: 0 },
@@ -162,7 +174,7 @@ export function createEarthTiles(isTouch) {
   const resident = new Map(), pending = new Map(), retryAt = new Map();
   const frustum = new THREE.Frustum(), planeCamera = new THREE.Matrix4(), model = new THREE.Matrix4();
   const look = new THREE.Vector3(), localSun = new THREE.Vector3();
-  let wanted = new Map(), lastSelection = -Infinity, lastMapMode, nightSlots = 0, ctx;
+  let wanted = new Map(), lastSelection = -Infinity, lastMapMode, nightSlots = 0, lastBlend = 0, ctx;
 
   // Each 2×2 block can hold one 512 px night tile or four 256 px day tiles.
   function atlasSlot(slot) {
@@ -227,6 +239,7 @@ export function createEarthTiles(isTouch) {
       lastSelection = -Infinity;
       uniforms.earthTileCount.value = 0;
       uniforms.earthNightTileCount.value = 0;
+      uniforms.earthMapBlend.value = 0;
       return;
     }
     const eye = uniforms.earthEye.value;
@@ -243,7 +256,8 @@ export function createEarthTiles(isTouch) {
       camera.getWorldDirection(look).applyMatrix3(inverse);
       const focal = height * camera.projectionMatrix.elements[5] / 2;
       localSun.copy(earth.mat.uniforms.sunDir.value).applyMatrix3(inverse);
-      const select = (layer, budget) => selectTiles(frustum, eye, look, focal, budget, layer, mapMode === false ? localSun : null);
+      const select = (layer, budget) => selectTiles(frustum, eye, look, focal, budget, layer,
+        mapMode === false ? localSun : null, mapMode === true);
       let day = select(DAY, limit), night = mapMode === false ? select(NIGHT, limit / 4) : [];
       if (day.length && night.length) {
         night = select(NIGHT, Math.floor(limit / 8));
@@ -271,6 +285,10 @@ export function createEarthTiles(isTouch) {
     }
     uniforms.earthTileCount.value = count;
     uniforms.earthNightTileCount.value = nightCount;
+    const complete = mapMode && count > 0 && count === wanted.size;
+    uniforms.earthMapBlend.value = complete
+      ? Math.min(1, uniforms.earthMapBlend.value + Math.min(40, now - lastBlend) / 220) : 0;
+    lastBlend = now;
   }
   return { defines, uniforms, update };
 }

@@ -258,15 +258,19 @@ function makeEarth(b) {
     defines: earthTiles.defines,
     uniforms: { ...earthEclipse, ...earthTiles.uniforms, dayMap: { value: null }, nightMap: { value: tex('earth_night_4k.jpg') },
       specMap: { value: tex('earth_spec_4k.jpg', false) }, normalMap: { value: tex('earth_normal_4k.jpg', false) },
-      cloudMap: { value: staticClouds }, alphaChan: { value: 0 }, cloudFade: { value: 1 }, mapMode: { value: false },
+      cloudMap: { value: staticClouds }, alphaChan: { value: 0 }, cloudFade: { value: 1 },
+      nightCloudFade: { value: 1 }, mapMode: { value: false },
       sunDir: { value: new THREE.Vector3(1, 0, 0) }, pole: { value: new THREE.Vector3(0, 1, 0) } },
     vertexShader: VS_WORLD,
     fragmentShader: /* glsl */`
 #include <common>
 #include <logdepthbuf_pars_fragment>
 uniform sampler2D dayMap; uniform sampler2D nightMap; uniform sampler2D specMap; uniform sampler2D normalMap;
-uniform sampler2D cloudMap; uniform float alphaChan; uniform float cloudFade; uniform vec3 sunDir; uniform vec3 pole;
+uniform sampler2D cloudMap; uniform float alphaChan; uniform float cloudFade; uniform float nightCloudFade; uniform vec3 sunDir; uniform vec3 pole;
 uniform bool mapMode;
+#ifdef EARTH_MAP_COVERAGE
+uniform float earthMapBlend;
+#endif
 varying vec2 vUv; varying vec3 vN; varying vec3 vW;
 ${ECLIPSE}
 ${earthTileShader}
@@ -275,11 +279,22 @@ void main() {
   vec3 day = texture2D(dayMap, vUv).rgb;
   #ifdef EARTH_NIGHT_TILES
   vec2 map = earthMapUv(vN);
-  day = earthTileColor(day, map, false);
+  vec3 detail = earthTileColor(day, map, false);
+  #ifdef EARTH_MAP_COVERAGE
+  day = mapMode ? mix(day, detail, earthMapBlend) : detail;
+  #else
+  day = detail;
+  #endif
   #else
   day = earthDayColor(day, vN);
   #endif
   if (mapMode) {
+    float offshore = texture2D(specMap, vUv, 3.5).r;
+    float water = texture2D(specMap, vUv, 0.8).r;
+    float deep = smoothstep(0.42, 0.98, offshore);
+    vec3 sea = mix(vec3(0.061, 0.118, 0.120), vec3(0.024, 0.048, 0.076), deep);
+    float mask = smoothstep(0.36, 0.96, water);
+    day = mix(day, sea, mask * mix(0.82, 1.0, deep));
     gl_FragColor = vec4(day, 1.0);
     #include <colorspace_fragment>
     return;
@@ -304,7 +319,10 @@ void main() {
     #ifdef EARTH_NIGHT_TILES
     night = earthTileColor(night, map, true);
     #endif
-    col += night * (1.0 - dayMix) * 1.5 * (1.0 - 0.8 * cloud);
+    night = max(night - vec3(0.001, 0.003, 0.018), vec3(0.0));
+    float luminance = dot(night, vec3(0.2126, 0.7152, 0.0722));
+    vec3 lights = night * (0.59 / (1.0 + 0.21 * luminance));
+    col += lights * (1.0 - dayMix) * (1.0 - 0.8 * cloud * mix(nightCloudFade, 1.0, dayMix));
   }
   vec3 hv = normalize(sunDir + v);
   float fres = 0.02 + 0.98 * pow(1.0 - max(dot(n0, v), 0.0), 5.0);
@@ -318,20 +336,20 @@ void main() {
   const mesh = new THREE.Mesh(sphereGeo, mat);
   const clouds = new THREE.Mesh(sphereGeo, new THREE.ShaderMaterial({
     uniforms: { ...earthEclipse, cloudMap: { value: staticClouds }, alphaChan: { value: 0 },
-      sunDir: mat.uniforms.sunDir, cloudFade: mat.uniforms.cloudFade },
+      sunDir: mat.uniforms.sunDir, cloudFade: mat.uniforms.cloudFade, nightCloudFade: mat.uniforms.nightCloudFade },
     vertexShader: VS_WORLD,
     fragmentShader: /* glsl */`
 #include <common>
 #include <logdepthbuf_pars_fragment>
-uniform sampler2D cloudMap; uniform float alphaChan; uniform float cloudFade; uniform vec3 sunDir;
+uniform sampler2D cloudMap; uniform float alphaChan; uniform float cloudFade; uniform float nightCloudFade; uniform vec3 sunDir;
 varying vec2 vUv; varying vec3 vN; varying vec3 vW;
 ${ECLIPSE}
 void main() {
   #include <logdepthbuf_fragment>
   vec4 cs = texture2D(cloudMap, vUv);
   float a = mix(cs.r, cs.a, alphaChan);
-  a = pow(a, 1.5) * 0.85 * cloudFade;
   float ndl = dot(normalize(vN), sunDir);
+  a = pow(a, 1.5) * 0.85 * cloudFade * mix(nightCloudFade, 1.0, smoothstep(-0.08, 0.08, ndl));
   float lit = smoothstep(-0.1, 0.25, ndl) * (0.25 + 0.75 * clamp(ndl, 0.0, 1.0)) * sunlight() + 0.004;
   vec3 c = mix(vec3(1.0, 0.75, 0.6), vec3(1.0), smoothstep(-0.05, 0.12, ndl)) * lit;
   gl_FragColor = vec4(c, a);
@@ -1570,8 +1588,10 @@ function frame(now) {
   const mapMode = !inSky && optEarthMap?.checked === true;
   B.earth.mat.uniforms.mapMode.value = mapMode;
   B.earth.atmMesh.visible = !mapMode;
-  const cloudFade = mapMode ? 0 : THREE.MathUtils.smoothstep(B.earth.rel.length() - B.earth.R, 150, 800);
+  const earthAltitude = B.earth.rel.length() - B.earth.R;
+  const cloudFade = mapMode ? 0 : THREE.MathUtils.smoothstep(earthAltitude, 150, 800);
   B.earth.mat.uniforms.cloudFade.value = cloudFade;
+  B.earth.mat.uniforms.nightCloudFade.value = THREE.MathUtils.smoothstep(earthAltitude, 800, 1200);
   B.earth.clouds.visible = cloudFade > 0;
   earthTiles.update(now, camera, B.earth, renderer.domElement.height, loaded && !inSky, mapMode);
   const tileCount = earthTiles.uniforms.earthTileCount.value;
