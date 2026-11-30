@@ -55,7 +55,7 @@ a { color:#8db4ff; }
 body.touch #joy { display:block; }
 body.touch #vbtns { display:flex; }
 body.skyMode #joy, body.skyMode #vbtns { display:none; }
-#help { top:50%; left:50%; transform:translate(-50%,-50%); width:min(440px, 92vw); z-index:30; line-height:1.6; padding:16px 18px; }
+#help { top:50%; left:50%; transform:translate(-50%,-50%); width:min(440px, 92vw); max-height:calc(100% - 24px - 2 * max(env(safe-area-inset-top), env(safe-area-inset-bottom))); overflow:auto; z-index:30; line-height:1.6; padding:16px 18px; }
 #help h3 { margin:0 0 8px; }
 #help p { margin:6px 0; }
 #help .muted { font-size:12px; }
