@@ -249,13 +249,16 @@ function loadLiveClouds() {
 }
 const earthTiles = createEarthTiles(isTouch);
 const earthCredit = document.getElementById('earthCredit');
+const earthDayCredit = document.getElementById('earthDayCredit');
+const earthNightCredit = document.getElementById('earthNightCredit');
+const optEarthMap = document.getElementById('optEarthMap');
 function makeEarth(b) {
   const staticClouds = tex('earth_clouds_4k.jpg', false);
   const mat = new THREE.ShaderMaterial({
     defines: earthTiles.defines,
     uniforms: { ...earthEclipse, ...earthTiles.uniforms, dayMap: { value: null }, nightMap: { value: tex('earth_night_4k.jpg') },
       specMap: { value: tex('earth_spec_4k.jpg', false) }, normalMap: { value: tex('earth_normal_4k.jpg', false) },
-      cloudMap: { value: staticClouds }, alphaChan: { value: 0 }, cloudFade: { value: 1 },
+      cloudMap: { value: staticClouds }, alphaChan: { value: 0 }, cloudFade: { value: 1 }, mapMode: { value: false },
       sunDir: { value: new THREE.Vector3(1, 0, 0) }, pole: { value: new THREE.Vector3(0, 1, 0) } },
     vertexShader: VS_WORLD,
     fragmentShader: /* glsl */`
@@ -263,11 +266,24 @@ function makeEarth(b) {
 #include <logdepthbuf_pars_fragment>
 uniform sampler2D dayMap; uniform sampler2D nightMap; uniform sampler2D specMap; uniform sampler2D normalMap;
 uniform sampler2D cloudMap; uniform float alphaChan; uniform float cloudFade; uniform vec3 sunDir; uniform vec3 pole;
+uniform bool mapMode;
 varying vec2 vUv; varying vec3 vN; varying vec3 vW;
 ${ECLIPSE}
 ${earthTileShader}
 void main() {
   #include <logdepthbuf_fragment>
+  vec3 day = texture2D(dayMap, vUv).rgb;
+  #ifdef EARTH_NIGHT_TILES
+  vec2 map = earthMapUv(vN);
+  day = earthTileColor(day, map, false);
+  #else
+  day = earthDayColor(day, vN);
+  #endif
+  if (mapMode) {
+    gl_FragColor = vec4(day, 1.0);
+    #include <colorspace_fragment>
+    return;
+  }
   vec3 n0 = normalize(vN);
   vec3 T = normalize(cross(pole, n0) + vec3(1e-6));
   vec3 Bt = cross(n0, T);
@@ -276,8 +292,6 @@ void main() {
   vec3 v = normalize(cameraPosition - vW);
   float ndl0 = dot(n0, sunDir);
   float ndl = dot(n, sunDir);
-  vec3 day = earthDayColor(texture2D(dayMap, vUv).rgb, vN);
-  vec3 night = texture2D(nightMap, vUv).rgb;
   float water = texture2D(specMap, vUv).r;
   vec4 cs = texture2D(cloudMap, vUv);
   float cloud = pow(mix(cs.r, cs.a, alphaChan), 1.5) * 0.85 * cloudFade;
@@ -285,7 +299,13 @@ void main() {
   float dayMix = smoothstep(-0.08, 0.08, ndl0);
   float light = sunlight();
   vec3 col = day * (lit * light * 1.1 + 0.008) * (1.0 - 0.35 * cloud * smoothstep(0.0, 0.2, ndl0));
-  col += night * vec3(1.0, 0.8, 0.55) * (1.0 - dayMix) * 1.5 * (1.0 - 0.8 * cloud);
+  if (dayMix < 1.0) {
+    vec3 night = texture2D(nightMap, vUv).rgb * vec3(1.0, 0.8, 0.55);
+    #ifdef EARTH_NIGHT_TILES
+    night = earthTileColor(night, map, true);
+    #endif
+    col += night * (1.0 - dayMix) * 1.5 * (1.0 - 0.8 * cloud);
+  }
   vec3 hv = normalize(sunDir + v);
   float fres = 0.02 + 0.98 * pow(1.0 - max(dot(n0, v), 0.0), 5.0);
   col += vec3(1.0, 0.94, 0.85) * water * (1.0 - cloud) * (pow(max(dot(n0, hv), 0.0), 60.0) * 0.6 + fres * 0.08) * clamp(ndl0, 0.0, 1.0) * light;
@@ -1177,6 +1197,7 @@ function restoreFromHash() {
   time.rateIdx = /^\d+$/.test(rate) && Number(rate) < RATES.length ? Number(rate) : 7;
   time.paused = params.get('p') === '1';
   $('optApparent').checked = params.get('ap') === '1';
+  if (optEarthMap) optEarthMap.checked = params.get('map') === '1';
   const id = params.get('b');
   const b = Object.hasOwn(B, id) ? B[id] : B.earth;
   issState.restoreOrbit = null;
@@ -1223,6 +1244,7 @@ function viewHash() {
     }
   }
   if ($('optApparent').checked) params.set('ap', '1');
+  if (optEarthMap?.checked) params.set('map', '1');
   if (!isLive()) params.set('t', new Date(time.ms).toISOString());
   if (time.rateIdx !== 7) params.set('r', time.rateIdx);
   if (time.paused) params.set('p', '1');
@@ -1545,11 +1567,18 @@ function frame(now) {
   belt.position.copy(camWorld).negate();
   belt.material.uniforms.dt.value = d - asteroidEpoch;
 
-  const cloudFade = THREE.MathUtils.smoothstep(B.earth.rel.length() - B.earth.R, 150, 800);
+  const mapMode = !inSky && optEarthMap?.checked === true;
+  B.earth.mat.uniforms.mapMode.value = mapMode;
+  B.earth.atmMesh.visible = !mapMode;
+  const cloudFade = mapMode ? 0 : THREE.MathUtils.smoothstep(B.earth.rel.length() - B.earth.R, 150, 800);
   B.earth.mat.uniforms.cloudFade.value = cloudFade;
   B.earth.clouds.visible = cloudFade > 0;
-  earthTiles.update(now, camera, B.earth, renderer.domElement.height, loaded && !inSky);
-  earthCredit?.classList.toggle('hidden', earthTiles.uniforms.earthTileCount.value === 0);
+  earthTiles.update(now, camera, B.earth, renderer.domElement.height, loaded && !inSky, mapMode);
+  const tileCount = earthTiles.uniforms.earthTileCount.value;
+  const nightCount = earthTiles.uniforms.earthNightTileCount?.value ?? 0;
+  earthCredit?.classList.toggle('hidden', tileCount === 0);
+  earthDayCredit?.classList.toggle('hidden', tileCount === nightCount);
+  earthNightCredit?.classList.toggle('hidden', nightCount === 0);
   if (loaded) updateMilkyTiles(camera);
   renderer.render(scene, camera);
   updateLabels();
